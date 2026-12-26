@@ -4,8 +4,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from telethon import TelegramClient, events
 from PIL import Image
 
-API_ID=int(os.environ["API_ID"]); API_HASH=os.environ["API_HASH"]; BOT_TOKEN=os.environ["BOT_TOKEN"]
-client=TelegramClient("ipa_editor", API_ID, API_HASH)
+API_ID=int(os.environ["API_ID"]); API_HASH=os.environ["API_HASH"]
+from telethon.sessions import StringSession
+client=TelegramClient(StringSession(os.environ["SESSION_STRING"]), API_ID, API_HASH)
 sessions={}
 chat_msgs={}
 def track(e,msg=None):
@@ -69,14 +70,14 @@ async def start(e):
     track(e)
     await e.respond("📱 بوت تعديل IPA\nارسل ملف .ipa وأعدّل لك اسمه والبندل والصورة.\nملاحظة: بعد التعديل يحتاج توقيع من جديد (ESign).")
 
-@client.on(events.NewMessage(func=lambda e: e.document and (e.file.name or "").lower().endswith(".ipa")))
+@client.on(events.NewMessage(func=lambda e: e.is_private and not e.out and e.document and (e.file.name or "").lower().endswith(".ipa")))
 async def got_ipa(e):
     track(e); msg=await e.respond("⏳ أنزّل الملف...")
     path=await e.download_media(file="downloads/")
     sessions[e.sender_id]={"ipa":path,"name":None,"bundle":None,"icon":None,"step":"name"}
     await msg.edit("✏️ ارسل الاسم الجديد للتطبيق، أو ارسل «تخطي»")
 
-@client.on(events.NewMessage(func=lambda e: e.photo and sessions.get(e.sender_id,{}).get("step")=="icon"))
+@client.on(events.NewMessage(func=lambda e: e.is_private and not e.out and e.photo and sessions.get(e.sender_id,{}).get("step")=="icon"))
 async def got_icon(e):
     track(e); s=sessions[e.sender_id]; s["icon"]=await e.download_media(bytes)
     await process(e,s)
@@ -90,7 +91,7 @@ async def delete_chat(e):
     m=await e.respond("🗑️ انمسحت المحادثة. ارسل /start لبداية جديدة")
     chat_msgs[e.chat_id]=[m.id]
 
-@client.on(events.NewMessage(func=lambda e: e.text and not e.text.startswith("/") and e.sender_id in sessions))
+@client.on(events.NewMessage(func=lambda e: e.is_private and not e.out and e.text and not e.text.startswith("/") and e.sender_id in sessions))
 async def got_text(e):
     track(e); s=sessions[e.sender_id]; t=e.text.strip()
     if s["step"]=="name":
@@ -120,7 +121,7 @@ async def process(e,s):
 
 async def main():
     Path("downloads").mkdir(exist_ok=True)
-    await client.start(bot_token=BOT_TOKEN)
+    await client.start()
     print("READY ipa-editor",flush=True)
     await client.run_until_disconnected()
 asyncio.run(main())
