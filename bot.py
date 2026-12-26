@@ -7,6 +7,10 @@ from PIL import Image
 API_ID=int(os.environ["API_ID"]); API_HASH=os.environ["API_HASH"]; BOT_TOKEN=os.environ["BOT_TOKEN"]
 client=TelegramClient("ipa_editor", API_ID, API_HASH)
 sessions={}
+chat_msgs={}
+def track(e,msg=None):
+    chat_msgs.setdefault(e.chat_id,[]).append(e.id)
+    if msg: chat_msgs[e.chat_id].append(msg.id)
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -62,23 +66,33 @@ def edit_ipa(src,dst,new_name=None,new_bundle=None,icon_bytes=None):
 
 @client.on(events.NewMessage(pattern="/start"))
 async def start(e):
+    track(e)
     await e.respond("📱 بوت تعديل IPA\nارسل ملف .ipa وأعدّل لك اسمه والبندل والصورة.\nملاحظة: بعد التعديل يحتاج توقيع من جديد (ESign).")
 
 @client.on(events.NewMessage(func=lambda e: e.document and (e.file.name or "").lower().endswith(".ipa")))
 async def got_ipa(e):
-    msg=await e.respond("⏳ أنزّل الملف...")
+    track(e); msg=await e.respond("⏳ أنزّل الملف...")
     path=await e.download_media(file="downloads/")
     sessions[e.sender_id]={"ipa":path,"name":None,"bundle":None,"icon":None,"step":"name"}
     await msg.edit("✏️ ارسل الاسم الجديد للتطبيق، أو ارسل «تخطي»")
 
 @client.on(events.NewMessage(func=lambda e: e.photo and sessions.get(e.sender_id,{}).get("step")=="icon"))
 async def got_icon(e):
-    s=sessions[e.sender_id]; s["icon"]=await e.download_media(bytes)
+    track(e); s=sessions[e.sender_id]; s["icon"]=await e.download_media(bytes)
     await process(e,s)
+
+@client.on(events.NewMessage(pattern=r"^\.$"))
+async def delete_chat(e):
+    ids=chat_msgs.pop(e.chat_id,[])+[e.id]
+    sessions.pop(e.sender_id,None)
+    try: await client.delete_messages(e.chat_id,ids)
+    except Exception: pass
+    m=await e.respond("🗑️ انمسحت المحادثة. ارسل /start لبداية جديدة")
+    chat_msgs[e.chat_id]=[m.id]
 
 @client.on(events.NewMessage(func=lambda e: e.text and not e.text.startswith("/") and e.sender_id in sessions))
 async def got_text(e):
-    s=sessions[e.sender_id]; t=e.text.strip()
+    track(e); s=sessions[e.sender_id]; t=e.text.strip()
     if s["step"]=="name":
         s["name"]=None if t=="تخطي" else t; s["step"]="bundle"
         await e.respond("🆔 ارسل البندل الجديد مثال com.example.app أو «تخطي»")
@@ -93,7 +107,8 @@ async def process(e,s):
     out=f"downloads/{s['name'] or Path(s['ipa']).stem}_edited.ipa"
     try:
         await asyncio.to_thread(edit_ipa,s["ipa"],out,s["name"],s["bundle"],s["icon"])
-        await client.send_file(e.chat_id,out,caption="✅ تم التعديل — وقّعه من جديد في ESign")
+        sent=await client.send_file(e.chat_id,out,caption="✅ تم التعديل — وقّعه من جديد في ESign\nارسل . لمسح المحادثة وبدء محادثة جديدة")
+        track(e,sent)
         await msg.delete()
     except Exception as ex:
         await msg.edit(f"❌ خطأ: {ex}")
