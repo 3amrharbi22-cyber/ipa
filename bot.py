@@ -1,4 +1,4 @@
-import os, zipfile, plistlib, asyncio, io, threading
+import os, zipfile, plistlib, asyncio, io, threading, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from telethon import TelegramClient, events
@@ -73,7 +73,16 @@ async def start(e):
 @client.on(events.NewMessage(func=lambda e: e.is_private and not e.out and e.document and (e.file.name or "").lower().endswith(".ipa")))
 async def got_ipa(e):
     track(e); msg=await e.respond("⏳ أنزّل الملف...")
-    path=await e.download_media(file="downloads/")
+    last=[0.0]
+    async def progress(done,total):
+        now=time.time()
+        if total and now-last[0]>=5:
+            last[0]=now
+            try: await msg.edit(f"⏳ أنزّل الملف... {done*100//total}% ({done//1048576}/{total//1048576} MB)")
+            except Exception: pass
+    print(f"DOWNLOAD start {e.file.name} {e.file.size}",flush=True)
+    path=await e.download_media(file="downloads/",progress_callback=progress)
+    print(f"DOWNLOAD done {path}",flush=True)
     sessions[e.sender_id]={"ipa":path,"name":None,"bundle":None,"icon":None,"step":"name"}
     await msg.edit("✏️ ارسل الاسم الجديد للتطبيق، أو ارسل «تخطي»")
 
@@ -108,7 +117,16 @@ async def process(e,s):
     out=f"downloads/{s['name'] or Path(s['ipa']).stem}_edited.ipa"
     try:
         await asyncio.to_thread(edit_ipa,s["ipa"],out,s["name"],s["bundle"],s["icon"])
-        sent=await client.send_file(e.chat_id,out,caption="✅ تم التعديل — وقّعه من جديد في ESign\nارسل . لمسح المحادثة وبدء محادثة جديدة")
+        last=[0.0]
+        async def up_progress(done,total):
+            now=time.time()
+            if total and now-last[0]>=5:
+                last[0]=now
+                try: await msg.edit(f"📤 أرفع الملف المعدّل... {done*100//total}% ({done//1048576}/{total//1048576} MB)")
+                except Exception: pass
+        print(f"UPLOAD start {out} {os.path.getsize(out)}",flush=True)
+        sent=await client.send_file(e.chat_id,out,caption="✅ تم التعديل — وقّعه من جديد في ESign\nارسل . لمسح المحادثة وبدء محادثة جديدة",progress_callback=up_progress)
+        print("UPLOAD done",flush=True)
         track(e,sent)
         await msg.delete()
     except Exception as ex:
