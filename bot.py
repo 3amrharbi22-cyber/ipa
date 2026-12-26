@@ -1,0 +1,111 @@
+import os, zipfile, plistlib, asyncio, io, threading
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from telethon import TelegramClient, events
+from PIL import Image
+
+API_ID=int(os.environ["API_ID"]); API_HASH=os.environ["API_HASH"]; BOT_TOKEN=os.environ["BOT_TOKEN"]
+client=TelegramClient("ipa_editor", API_ID, API_HASH)
+sessions={}
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"IPA Editor Bot OK")
+    def log_message(self,*a): pass
+threading.Thread(target=lambda: HTTPServer(("0.0.0.0",7860),H).serve_forever(),daemon=True).start()
+
+def edit_ipa(src,dst,new_name=None,new_bundle=None,icon_bytes=None):
+    # Streaming zip edit: no full extract, handles multi-GB IPAs
+    with zipfile.ZipFile(src) as zin:
+        names=zin.namelist()
+        plist_name=next((n for n in names if n.startswith("Payload/") and n.endswith(".app/Info.plist") and n.count("/")==2),None)
+        if not plist_name: raise ValueError("ما لقيت Info.plist داخل الملف")
+        app_dir=plist_name.rsplit("/",1)[0]+"/"
+        pl=plistlib.loads(zin.read(plist_name))
+        if new_name: pl["CFBundleDisplayName"]=new_name; pl["CFBundleName"]=new_name
+        if new_bundle: pl["CFBundleIdentifier"]=new_bundle
+        icon_files={}
+        if icon_bytes:
+            img=Image.open(io.BytesIO(icon_bytes)).convert("RGB")
+            try: icons=pl["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"]
+            except Exception: icons=["AppIcon60x60"]
+            for name in icons:
+                for scale,suffix in [(2,"@2x"),(3,"@3x")]:
+                    base=60 if "60" in name else 76 if "76" in name else 83.5 if "83" in name else 60
+                    size=int(base*scale); buf=io.BytesIO()
+                    img.resize((size,size)).save(buf,"PNG")
+                    icon_files[app_dir+f"{name}{suffix}.png"]=buf.getvalue()
+            buf=io.BytesIO(); img.resize((1024,1024)).save(buf,"PNG")
+            icon_files[app_dir+"iTunesArtwork@2x.png"]=buf.getvalue()
+        new_plist=plistlib.dumps(pl)
+        written=set()
+        with zipfile.ZipFile(dst,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as zout:
+            for item in zin.infolist():
+                if item.filename==plist_name:
+                    zout.writestr(item,new_plist)
+                elif item.filename in icon_files:
+                    zout.writestr(item,icon_files[item.filename]); written.add(item.filename)
+                elif item.is_dir():
+                    zout.writestr(item,b"")
+                else:
+                    # copy entry streamed, keep stored entries stored
+                    info=zipfile.ZipInfo(item.filename,item.date_time)
+                    info.compress_type=item.compress_type
+                    info.external_attr=item.external_attr
+                    with zin.open(item) as fin, zout.open(info,"w",force_zip64=True) as fout:
+                        while True:
+                            chunk=fin.read(1024*1024)
+                            if not chunk: break
+                            fout.write(chunk)
+            for name,data in icon_files.items():
+                if name not in written: zout.writestr(name,data)
+
+@client.on(events.NewMessage(pattern="/start"))
+async def start(e):
+    await e.respond("📱 بوت تعديل IPA\nارسل ملف .ipa وأعدّل لك اسمه والبندل والصورة.\nملاحظة: بعد التعديل يحتاج توقيع من جديد (ESign).")
+
+@client.on(events.NewMessage(func=lambda e: e.document and (e.file.name or "").lower().endswith(".ipa")))
+async def got_ipa(e):
+    msg=await e.respond("⏳ أنزّل الملف...")
+    path=await e.download_media(file="downloads/")
+    sessions[e.sender_id]={"ipa":path,"name":None,"bundle":None,"icon":None,"step":"name"}
+    await msg.edit("✏️ ارسل الاسم الجديد للتطبيق، أو ارسل «تخطي»")
+
+@client.on(events.NewMessage(func=lambda e: e.photo and sessions.get(e.sender_id,{}).get("step")=="icon"))
+async def got_icon(e):
+    s=sessions[e.sender_id]; s["icon"]=await e.download_media(bytes)
+    await process(e,s)
+
+@client.on(events.NewMessage(func=lambda e: e.text and not e.text.startswith("/") and e.sender_id in sessions))
+async def got_text(e):
+    s=sessions[e.sender_id]; t=e.text.strip()
+    if s["step"]=="name":
+        s["name"]=None if t=="تخطي" else t; s["step"]="bundle"
+        await e.respond("🆔 ارسل البندل الجديد مثال com.example.app أو «تخطي»")
+    elif s["step"]=="bundle":
+        s["bundle"]=None if t=="تخطي" else t; s["step"]="icon"
+        await e.respond("🖼️ ارسل صورة الأيقونة الجديدة، أو ارسل «تخطي»")
+    elif s["step"]=="icon" and t=="تخطي":
+        await process(e,s)
+
+async def process(e,s):
+    msg=await e.respond("⚙️ أعدّل الملف...")
+    out=f"downloads/{s['name'] or Path(s['ipa']).stem}_edited.ipa"
+    try:
+        await asyncio.to_thread(edit_ipa,s["ipa"],out,s["name"],s["bundle"],s["icon"])
+        await client.send_file(e.chat_id,out,caption="✅ تم التعديل — وقّعه من جديد في ESign")
+        await msg.delete()
+    except Exception as ex:
+        await msg.edit(f"❌ خطأ: {ex}")
+    finally:
+        for p in [s.get("ipa"),out]:
+            try: os.remove(p)
+            except Exception: pass
+        sessions.pop(e.sender_id,None)
+
+async def main():
+    Path("downloads").mkdir(exist_ok=True)
+    await client.start(bot_token=BOT_TOKEN)
+    print("READY ipa-editor",flush=True)
+    await client.run_until_disconnected()
+asyncio.run(main())
