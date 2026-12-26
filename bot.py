@@ -65,10 +65,10 @@ def edit_ipa(src,dst,new_name=None,new_bundle=None,icon_bytes=None):
             for name,data in icon_files.items():
                 if name not in written: zout.writestr(name,data)
 
-@client.on(events.NewMessage(pattern="/start"))
+@client.on(events.NewMessage(func=lambda e: e.is_private and not e.out and (e.raw_text or "").strip() in ("/start","تعديل","تعديل ipa","IPA")))
 async def start(e):
     track(e)
-    await e.respond("📱 بوت تعديل IPA\nارسل ملف .ipa وأعدّل لك اسمه والبندل والصورة.\nملاحظة: بعد التعديل يحتاج توقيع من جديد (ESign).")
+    await e.respond("📱 تعديل IPA\nارسل ملف .ipa وأعدّل لك اسمه والبندل والصورة.\nبعد التعديل يحتاج توقيع من جديد (ESign).\nاكتب . لمسح المحادثة.")
 
 @client.on(events.NewMessage(func=lambda e: e.is_private and not e.out and e.document and (e.file.name or "").lower().endswith(".ipa")))
 async def got_ipa(e):
